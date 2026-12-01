@@ -263,7 +263,16 @@ await check('memory_hidden_only_in_chat_not_in_model_history',async()=>{
   const disposers=[];plugin.apply({effect:fn=>{const cleanup=fn();if(typeof cleanup==='function')disposers.push(cleanup)},slots:{inject(){},register(){}},locale:{register(){}}});
   const events=JSON.parse(await readFile(join(output,'memory_on.events.json')));
   const nativeConversation=await readFile(join(kernel,'@deepseek-ai/dsh-client-ui-conversation/lib/client.js'),'utf8');
-  const keySource=nativeConversation.match(/function conversationContextKey\(kind, id\) \{[\s\S]*?\n\t\t\}/)?.[0];
+  // Read the native key builder without depending on the bundle's formatting:
+  // 0.2.2-rc.1 indents it with tabs across lines, 0.2.2-rc.5 emits one line with
+  // spaces, and both return `${kind.length}:${kind}${id}`.
+  const keyStart=nativeConversation.indexOf('function conversationContextKey(');
+  let keySource;
+  for(let i=nativeConversation.indexOf('{',keyStart),depth=0;keyStart>=0&&i>-1&&i<nativeConversation.length;i++){
+    const ch=nativeConversation[i];
+    if(ch==='{')depth++;
+    else if(ch==='}'&&--depth===0){keySource=nativeConversation.slice(keyStart,i+1);break}
+  }
   assert.ok(keySource,'Installed DSH chat node-key contract changed; inspect UI before updating this test');
   const nativeKey=runInNewContext('('+keySource+')');
   const memory=events.filter(e=>e.type==='user/message'&&e.data.id?.startsWith('dsh-interval-memory:'));
