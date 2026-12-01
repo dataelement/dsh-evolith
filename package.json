@@ -1,6 +1,6 @@
 {
   "name": "dsh-evolith",
-  "version": "0.18.24",
+  "version": "0.18.25",
   "description": "Evolith 为 DSH Desktop 提供跨会话记忆，减少重复查询与 Token 消耗。",
   "type": "module",
   "main": "./index.js",
@@ -55,17 +55,17 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1"
+    "dsh": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5"
   },
   "license": "UNLICENSED",
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-agent": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1",
-    "@deepseek-ai/dsh-commands": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1",
-    "@deepseek-ai/dsh-host-webserver": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1",
-    "@deepseek-ai/dsh-session": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1",
-    "@deepseek-ai/dsh-system-prompt": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1"
+    "@deepseek-ai/dsh-agent": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5",
+    "@deepseek-ai/dsh-commands": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "^0.2.0-rc.2 || ^0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-host-webserver": {
@@ -80,15 +80,15 @@
     "session"
   ],
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-agent-loop": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-commands": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-host-webserver": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm-deepseek": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-session": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2",
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-commands": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm-deepseek": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
     "jsdom": "29.1.1",
     "react": "18.3.1",
     "react-dom": "18.3.1"
