@@ -1,20 +1,24 @@
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { installEvolithBridge } from "../src/evolith-runtime.js";
 import { EvolithConsent } from "../src/evolith-consent.js";
 async function fixture(fetchImpl, options = {}) {
   const hooks = {}, routes = [];
-  const ctx = { on: (n, f) => {
+  const ctx = { sessionPersistence: options.sessionPersistence, sessionQuery: options.sessionQuery, on: (n, f) => {
     hooks[n] = f;
   }, inject: (_, f) => f({ effect: (f2) => f2(), webServer: { register: (r) => {
     routes.push(r);
     return () => {
     };
   } } }), tokenMeter: { measure: () => ({ totalTokens: 0, nodes: [] }) } };
-  const consent = new EvolithConsent();
-  const runtime = installEvolithBridge(ctx, {}, { consent, fetchImpl, ...options, store: { loadConfig: async () => ({ serverUrl: "http://fixture.invalid", apiToken: options.apiToken ?? "fixture-key" }) } });
+  const consent = options.consent ?? new EvolithConsent();
+  const runtime = installEvolithBridge(ctx, {}, { protocol: 1, consent, fetchImpl, ...options, store: { loadConfig: async () => ({ serverUrl: "http://fixture.invalid", apiToken: options.apiToken ?? "fixture-key" }) } });
   await runtime.ready;
   const session = { id: "session-one", snapshotEvents: () => [], surface: { nodes: [] }, ownEvents: () => [] };
   const message = { source: { kind: "user" }, content: [{ type: "text", text: "User request" }] };
@@ -279,4 +283,332 @@ test('Evolith compaction constraints fall back to native compaction rather than 
  const engine={compactRegion:async(...args)=>{calls.push(args);return 'native'}};
  const dispose=constrainCompaction(engine,{enabled:async()=>true},(id,e)=>warnings.push(e.message));
  assert.equal(await engine.compactRegion(2,4,{session}), 'native');assert.deepEqual(calls[0].slice(0,2),[2,4]);assert.equal(warnings.length,1);dispose();
+});
+
+test("v2 prepare runs while complete and weak-feedback are both pending", async () => {
+  const calls = [];
+  let releaseComplete, releaseFeedback;
+  const complete = new Promise(resolve => { releaseComplete = resolve; });
+  const feedback = new Promise(resolve => { releaseFeedback = resolve; });
+  const f = await fixture(async (url, options) => {
+    const path=url.split("/").at(-1), body=JSON.parse(options.body);
+    calls.push({url,path,body});
+    if (path==="complete") await complete;
+    if (path==="weak-feedback") await feedback;
+    return {ok:true,json:async()=>({turn:body.turn, evicted_through:0,committed_turns:0,
+      memory_delta:{delivery_id:"a".repeat(64),message_text:"a memory"}})};
+  },{protocol:2});
+  await f.consent.set(f.session.id,true);
+  try {
+    f.hooks["session/event"](f.session,{type:"turn/end",data:{turn:1}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls[0].path,"complete");
+    const response=await f.hooks["agent/pre-step"]({agent:{session:f.session},turn:2,step:1},async()=>f.decision);
+    assert.equal(response.messages.length,2);
+    const read=calls.find(c=>c.path==="prepare");
+    assert.match(read.url,/\/v2\/evolith\/prepare$/);
+    assert.deepEqual(Object.keys(read.body).sort(),["query","session_id","turn"]);
+    f.hooks["session/event"](f.session,{type:"assistant/message",seq:17,data:{usage:{inputTokens:1}}});
+    assert.equal(calls.some(c=>c.path==="expose"),false);
+  } finally {
+    releaseFeedback();
+    releaseComplete();
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls.find(c=>c.path==="expose")?.body.delivery_ids,["a".repeat(64)]);
+});
+
+test("v2 forks confirm only their own deliveries, including a server-confirmed legacy marker", async () => {
+  const parentDelivery = "a".repeat(64);
+  const forkDelivery = "b".repeat(64);
+  const receipts = [];
+  const f = await fixture(async (url, options) => {
+    const path = url.split("/").at(-1);
+    const body = JSON.parse(options.body);
+    if (path === "expose") receipts.push(body);
+    return { ok: true, json: async () => ({
+      evicted_through: 0, committed_turns: 0,
+      memory_delta: {
+        delivery_id: body.session_id === "parent" ? parentDelivery : forkDelivery,
+        message_text: "A retrieved memory"
+      }
+    }) };
+  }, { protocol: 2 });
+  await f.consent.set("parent", true);
+  await f.consent.set("fork", true);
+  const prepare = session =>
+    f.hooks["agent/pre-step"]({ agent: { session }, turn: 247, step: 1 }, async () => f.decision);
+  const parent = await prepare({ ...f.session, id: "parent" });
+  const parentMarker = parent.messages.at(-1).id;
+  const legacyPrefix = "dsh-interval-memory:v2:" + f.consent.owner() + ":";
+  const visible = [parentMarker, legacyPrefix + parentDelivery];
+  const fork = {
+    ...f.session,
+    id: "fork",
+    header: { parentSession: "parent", isSeeded: true },
+    surface: { nodes: [0, 1] },
+    eventAt: seq => ({ id: visible[seq] }),
+    deriveEventMessage: event => event
+  };
+  const injected = await prepare(fork);
+  assert.equal(injected.messages.length, 2);
+  visible.push(injected.messages.at(-1).id);
+  fork.surface.nodes.push(2);
+  assert.equal(await prepare(fork), f.decision, "do not inject the same scoped delivery twice");
+  visible[2] = legacyPrefix + forkDelivery;
+  assert.equal(await prepare(fork), f.decision, "prepare confirms the legacy marker for this session");
+  f.hooks["session/event"](fork, { type: "assistant/message", seq: 13, data: { usage: { inputTokens: 1 } } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(receipts.map(body => [body.session_id, body.delivery_ids]), [["fork", [forkDelivery]]]);
+});
+
+test("a restored v2 exposure conflict leaves the queue and later transient failures still retry", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "evolith-v2-feedback-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const outboxPath = join(dir, "pending.json");
+  const sid = "session-one";
+  const owner = createHash("sha256").update("http://fixture.invalid\0fixture-key").digest("hex");
+  const consent = new EvolithConsent();
+  consent.owner = () => owner;
+  await consent.set(sid, true);
+  await writeFile(outboxPath, JSON.stringify({ version: 1, owner, queues: [[sid, [
+    { path: "expose", body: { session_id: sid, turn: 247, event_id: "10", delivery_ids: ["c".repeat(64)] } },
+    { path: "weak-feedback", body: { session_id: sid, turn: 248, query: "Follow-up" } }
+  ]]] }));
+  const paths = [];
+  let feedbackCalls = 0;
+  const f = await fixture(async url => {
+    const path = url.split("/").at(-1);
+    paths.push(path);
+    if (path === "expose") return { ok: false, status: 409, json: async () => ({ detail: "Unknown memory delivery" }) };
+    if (++feedbackCalls === 1) return { ok: false, status: 503, json: async () => ({ detail: "Temporarily unavailable" }) };
+    return { ok: true, json: async () => ({ accepted: true }) };
+  }, { consent, outboxPath, protocol: 2, sessionPersistence: {
+    stat: async id => id === sid ? { header: { id } } : undefined
+  } });
+  const end = Date.now() + 4000;
+  let remaining;
+  do {
+    remaining = JSON.parse(await readFile(outboxPath, "utf8")).queues[0][1].length;
+    if (remaining === 0) break;
+    await delay(25);
+  } while (Date.now() < end);
+  assert.equal(remaining, 0);
+  assert.deepEqual(paths, ["expose", "weak-feedback", "weak-feedback"]);
+  assert.ok(f.runtime.logs.some(row => row.message.includes("已跳过失效的记忆曝光回执")));
+});
+
+test("subagents use the native turn and do not register memory tools or send v1 or v2 traffic", async () => {
+  for (const protocol of [1, 2]) {
+    const calls = [];
+    const f = await fixture(async url => {
+      calls.push(url);
+      return { ok: true, json: async () => ({}) };
+    }, { protocol });
+    const session = {
+      ...f.session, id: "background-task",
+      header: { origin: "subagent", parentSession: "main-session", delegationDepth: 1 }
+    };
+    await f.consent.set(session.id, true);
+    const agent = { session, ctx: { get() { assert.fail("No memory tools should be registered for a subagent"); } } };
+    await f.runtime.syncVerificationTools(agent);
+    assert.equal(await f.hooks["agent/pre-step"]({ agent, turn: 256, step: 1 }, async () => f.decision), f.decision);
+    f.hooks["session/event"](session, { type: "assistant/message", seq: 13, data: { usage: { inputTokens: 1 } } });
+    f.hooks["session/event"](session, { type: "turn/end", data: { turn: 256 } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("startup discards pending subagent feedback while resuming stored main-chat work", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "evolith-subagent-queue-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const outboxPath = join(dir, "pending.json");
+  const child = "background-task";
+  const main = "user-fork";
+  const unresolved = "not-yet-loaded";
+  const owner = createHash("sha256").update("http://fixture.invalid\0fixture-key").digest("hex");
+  const consent = new EvolithConsent();
+  consent.owner = () => owner;
+  for (const id of [child, main, unresolved]) await consent.set(id, true);
+  const job = id => ({
+    path: "weak-feedback", body: { session_id: id, turn: 256, query: "Follow-up" }
+  });
+  await writeFile(outboxPath, JSON.stringify({ version: 1, owner, queues: [
+    [child, [job(child)]], [main, [job(main)]], [unresolved, [job(unresolved)]]
+  ] }));
+  const headers = new Map([
+    [child, { id: child, parentSession: "main-chat", delegationDepth: 1 }],
+    [main, { id: main }]
+  ]);
+  const calls = [];
+  await fixture(async (url, options) => {
+    calls.push([url.split("/").at(-1), JSON.parse(options.body).session_id]);
+    return { ok: true, json: async () => ({ accepted: true }) };
+  }, { consent, outboxPath, protocol: 2, sessionPersistence: {
+    stat: async id => headers.has(id) ? { header: headers.get(id) } : undefined
+  } });
+  const end = Date.now() + 2000;
+  let saved;
+  do {
+    saved = new Map(JSON.parse(await readFile(outboxPath, "utf8")).queues);
+    if (!saved.has(child) && saved.get(main)?.length === 0) break;
+    await delay(25);
+  } while (Date.now() < end);
+  assert.equal(saved.has(child), false);
+  assert.deepEqual(saved.get(main), []);
+  assert.deepEqual(saved.get(unresolved), [job(unresolved)]);
+  assert.deepEqual(calls, [["weak-feedback", main]]);
+});
+
+test("a manual fork retrieves immediately and starts weak feedback on its second own turn after restore", async () => {
+  const calls = [];
+  const create = () => fixture(async (url, options) => {
+    const op = url.split("/").at(-1);
+    const body = JSON.parse(options.body);
+    calls.push([op, body.turn]);
+    return { ok: true, json: async () => ({
+      turn: body.turn, evicted_through: 0, committed_turns: 0,
+      memory_delta: { delivery_id: "d".repeat(64), message_text: "A memory from the shared account" }
+    }) };
+  }, { protocol: 2 });
+  const f = await create();
+  const events = [
+    { type: "turn/start", data: { turn: 8 } },
+    { type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: "Parent question" }] } },
+    { type: "turn/end", data: { turn: 8 } },
+    { type: "session/end-seed", data: { inherited: true } },
+    { type: "turn/start", data: { turn: 9 } }
+  ];
+  const branch = {
+    ...f.session, id: "fork-at-eight", header: { isSeeded: true },
+    inheritedEventCount: 3, snapshotEvents: () => events
+  };
+  const run = (fixtureState, turn) =>
+    fixtureState.hooks["agent/pre-step"]({ agent: { session: branch }, turn, step: 1 }, async () => fixtureState.decision);
+  await f.consent.set(branch.id, true);
+  const first = await run(f, 9);
+  assert.equal(first.messages.at(-1).content[0].text, "A memory from the shared account");
+  assert.deepEqual(calls, [["prepare", 9]]);
+  f.hooks["session/event"](branch, { type: "assistant/message", seq: 13, data: { usage: { inputTokens: 1 } } });
+  events.push({ type: "turn/end", data: { turn: 9 } });
+  f.hooks["session/event"](branch, events.at(-1));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.filter(([op]) => op === "complete"), [["complete", 8], ["complete", 9]]);
+  assert.deepEqual(calls.filter(([op]) => op === "expose"), [["expose", 9]]);
+
+  const restored = await create();
+  // This lifecycle starts after turn 9; its durable fork boundary is still before turn 9.
+  branch.firstLifecycleSeq = events.length;
+  events.push({ type: "turn/start", data: { turn: 10 } });
+  await restored.consent.set(branch.id, true);
+  await run(restored, 10);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.filter(([op]) => op === "weak-feedback"), [["weak-feedback", 10]]);
+});
+
+test("restored legacy feedback skips the inherited turn at the latest fork boundary", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "evolith-fork-feedback-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const outboxPath = join(dir, "pending.json");
+  const id = "nested-branch";
+  const owner = createHash("sha256").update("http://fixture.invalid\0fixture-key").digest("hex");
+  const consent = new EvolithConsent();
+  consent.owner = () => owner;
+  await consent.set(id, true);
+  await writeFile(outboxPath, JSON.stringify({ version: 1, owner, queues: [[id, [9, 10].map(turn => ({
+    path: "weak-feedback", body: { session_id: id, turn, query: "Follow-up" }
+  }))]] }));
+  const received = [];
+  await fixture(async (_url, options) => {
+    received.push(JSON.parse(options.body).turn);
+    return { ok: true, json: async () => ({ accepted: true }) };
+  }, { consent, outboxPath, protocol: 2, sessionPersistence: {
+    stat: async () => ({ header: { id, isSeeded: true } })
+  }, sessionQuery: {
+    readSession: async () => ({ events: [
+      { type: "session/end-seed", data: { inherited: true } },
+      { type: "turn/start", data: { turn: 8 } },
+      { type: "session/end-seed", data: { inherited: true } },
+      { type: "turn/start", data: { turn: 9 } }
+    ] })
+  } });
+  const end = Date.now() + 2000;
+  let remaining;
+  do {
+    remaining = JSON.parse(await readFile(outboxPath, "utf8")).queues[0][1].length;
+    if (!remaining) break;
+    await delay(25);
+  } while (Date.now() < end);
+  assert.equal(remaining, 0);
+  assert.deepEqual(received, [10]);
+});
+
+test("v2 timed-out retrieval leaves current context and can receive the next delivery", async () => {
+  let readCount=0;
+  const f=await fixture(async(url)=>{
+    if (url.endsWith("/prepare") && readCount++===0) return new Promise(()=>{});
+    return {ok:true,json:async()=>({turn:2,evicted_through:0,committed_turns:0,
+      memory_delta:{delivery_id:"b".repeat(64),message_text:"late memory"}})};
+  },{protocol:2,prepareWaitMs:15});
+  await f.consent.set(f.session.id,true);
+  const input={agent:{session:f.session},turn:1,step:1};
+  assert.equal(await f.hooks["agent/pre-step"](input,async()=>f.decision),f.decision);
+  const after=await f.hooks["agent/pre-step"]({...input,turn:2},async()=>f.decision);
+  assert.equal(after.messages.at(-1).content[0].text,"late memory");
+});
+
+test("automatic protocol selection prefers v2 and caches the discovered version", async () => {
+  const paths = [];
+  const f = await fixture(async (url, options) => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path.endsWith("/account")) {
+      assert.equal(options.method, "GET");
+      assert.equal(options.body, undefined);
+      return { ok: true, json: async () => ({ protocol: 2, group_id: "default" }) };
+    }
+    const body = JSON.parse(options.body);
+    assert.equal(body.history, undefined);
+    return { ok: true, json: async () => ({ turn: body.turn, evicted_through: 0, committed_turns: 0,
+      memory_delta: { delivery_id: "a".repeat(64), message_text: "v2" } }) };
+  }, { protocol: undefined });
+  await f.consent.set(f.session.id, true);
+  const input={agent:{session:f.session},turn:1,step:1};
+  assert.equal((await f.hooks["agent/pre-step"](input,async()=>f.decision)).messages.at(-1).content[0].text,"v2");
+  await f.hooks["agent/pre-step"](input,async()=>f.decision);
+  assert.deepEqual(paths, ["/v2/evolith/account","/v2/evolith/prepare","/v2/evolith/prepare"]);
+});
+
+test("old backend negotiates v1 only after v2 returns a missing endpoint", async () => {
+  const paths = [];
+  const f = await fixture(async (url, options) => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path==="/v2/evolith/account") return {
+      ok:false, status:404, json:async()=>{throw new SyntaxError("Plain proxy response");},
+    };
+    if (path==="/v1/evolith/account") return {ok:true,json:async()=>({group_id:"default"})};
+    assert.equal(path,"/v1/evolith/prepare");
+    assert.ok(Array.isArray(JSON.parse(options.body).history));
+    return {ok:true,json:async()=>({turn:1,evicted_through:0,committed_turns:0,memory_delta:{message_text:"v1"}})};
+  }, { protocol: undefined });
+  await f.consent.set(f.session.id, true);
+  const reply=await f.hooks["agent/pre-step"]({agent:{session:f.session},turn:1,step:1},async()=>f.decision);
+  assert.equal(reply.messages.at(-1).content[0].text,"v1");
+  assert.deepEqual(paths,["/v2/evolith/account","/v1/evolith/account","/v1/evolith/prepare"]);
+});
+
+test("temporary v2 failure keeps the chat running without sending history to v1", async () => {
+  for (const status of [401,503]) {
+    const paths=[];
+    const f=await fixture(async url=>{
+      paths.push(new URL(url).pathname);
+      return {ok:false,status,json:async()=>({detail:"fixture failure"})};
+    },{protocol:undefined});
+    await f.consent.set(f.session.id,true);
+    const reply=await f.hooks["agent/pre-step"]({agent:{session:f.session},turn:1,step:1},async()=>f.decision);
+    assert.equal(reply,f.decision);
+    assert.deepEqual(paths,["/v2/evolith/account"]);
+  }
 });

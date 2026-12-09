@@ -122,6 +122,12 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
     const addVerification=verificationStore.add.bind(verificationStore);
     verificationStore.add=async(...args)=>{const record=await addVerification(...args);stats.tool_calls++;return record;};
     const fakeFetch=async(url,options)=>{
+      if(url==='http://memory.test.invalid/v2/evolith/account'){
+        return {ok:false,status:404,json:async()=>({detail:'Not found'})};
+      }
+      if(url==='http://memory.test.invalid/v1/evolith/account'){
+        return {ok:true,json:async()=>({group_id:'bizagent-regression'})};
+      }
       assert.ok(url.startsWith('http://memory.test.invalid/v1/evolith/'),'Unexpected network destination');
       const path=url.split('/').at(-1),body=JSON.parse(options.body),call={path,turn:body.turn};calls.push(call);
       assert.equal(body.session_id,'bizagent-regression-'+name);

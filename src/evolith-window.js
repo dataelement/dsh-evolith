@@ -103,7 +103,7 @@ function constrainCompaction(engine, consent, onFallback = () => {}) {
   async function bounded(start, end, agent, signal) {
     let targetStart = start, targetEnd = end;
     try {
-      if (await consent.enabled(String(agent.session.id))) {
+      if (await consent.enabled(String(agent.session.id), agent.session)) {
         const session = agent.session, nodes = session.surface.nodes;
         const requested = new Set(nodes.slice(nodes.indexOf(start), nodes.indexOf(end) + 1));
         const regions = compactableGroups(session).map((g) => balancedPrefix(session, g.nodes.filter((seq) => requested.has(seq)))).filter((group) => group.length >= 2).sort((a, b) => b.length - a.length);
