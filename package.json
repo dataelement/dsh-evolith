@@ -1,6 +1,6 @@
 {
   "name": "dsh-evolith",
-  "version": "0.19.4",
+  "version": "0.19.5",
   "description": "Evolith 为 DSH Desktop 提供跨会话记忆，减少重复查询与 Token 消耗。",
   "type": "module",
   "main": "./index.js",
@@ -55,7 +55,7 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5"
+    "dsh": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-alpha.2 || 0.2.2-rc.1 || 0.2.2-rc.5 || >=0.2.2-alpha.1 <0.3.0-0"
   },
   "license": "UNLICENSED",
   "peerDependencies": {
