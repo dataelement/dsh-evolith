@@ -41,7 +41,7 @@ await stage('unit','插件单元测试',mode!=='bizagent',async row=>{
   if(!commandPassed(result,row.counts))throw Error(`Unit tests failed (exit ${result.code}, timeout ${result.timed_out})`);
 });
 await stage('native','当前DSH内核兼容测试',mode==='all',async row=>{
-  const result=await runCommand(process.execPath,['--test','--test-reporter=tap',join(root,'test/evolith-runtime.test.js')],{cwd:root,env:{...baseEnv,DSH_EVOLITH_TEST_KERNEL_ROOT:kernel},logPath:join(output,row.log)});
+  const result=await runCommand(process.execPath,['--test','--test-reporter=tap',join(root,'test/evolith-runtime.test.js'),join(root,'test/evolith-window.test.js')],{cwd:root,env:{...baseEnv,DSH_EVOLITH_TEST_KERNEL_ROOT:kernel},logPath:join(output,row.log)});
   row.counts=parseTap(result.stdout);row.exit_code=result.code;
   if(!commandPassed(result,row.counts))throw Error(`Installed-kernel tests failed (exit ${result.code}, timeout ${result.timed_out})`);
 });

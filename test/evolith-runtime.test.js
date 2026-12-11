@@ -112,6 +112,32 @@ test("real DSH events retain public assistant/tool history and stable system pre
   assert.equal(f.runtime.history(s).length, 36);
 });
 
+test('a retained cross-round summary does not prevent the next memory injection', async () => {
+  const load = name => import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT ? pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT, '@deepseek-ai', name, 'lib/index.js')).href : '@deepseek-ai/' + name);
+  const { Session } = await load('dsh-session');
+  const { createUserMessage } = await load('dsh-llm');
+  for (const protocol of [1, 2]) {
+    const f = await fixture(async () => ({ ok: true, json: async () => ({
+      turn: 3, evicted_through: 1, committed_turns: 2,
+      memory_delta: { message_text: 'New retrieved memory', delivery_id: 'd'.repeat(64) }
+    }) }), { protocol });
+    const session = Session.create('session-one'), nodes = [];
+    for (const turn of [1, 2]) {
+      session.append('turn/start', { turn });
+      nodes.push(session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Question ' + turn }] }), { surfaceOp: 'append' }).seq);
+    }
+    const summary = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Summary of two rounds' }] }), {
+      surfaceOp: { op: 'replace', startSeq: nodes[0], endSeq: nodes[1] }, sourceEventSeqs: nodes
+    });
+    await f.consent.set(session.id, true);
+    const result = await f.hooks['agent/pre-step']({ agent: { session }, turn: 3, step: 1 }, async () => f.decision);
+    assert.equal(result.messages.at(-1).content[0].text, 'New retrieved memory');
+    assert.ok(session.surface.nodes.includes(summary.seq));
+    assert.equal(f.runtime.degraded.has(session.id), false);
+    assert.equal(f.runtime.logs.length, 0);
+  }
+});
+
 test('retry exposure and completion before preparing the next feedback boundary', async () => {
   const calls=[];let failures=0;
   const f=await fixture(async(url)=>{
@@ -279,7 +305,7 @@ test('a hung background queue cannot hold the next actor turn',async()=>{
 test('Evolith compaction constraints fall back to native compaction rather than stopping the actor',async()=>{
  const {constrainCompaction}=await import('../src/evolith-window.js');const calls=[],warnings=[];
  const events=[{seq:1,type:'turn/start',data:{turn:1}},{seq:2,type:'user/message',data:{role:'user',content:[]}},{seq:3,type:'turn/start',data:{turn:2}},{seq:4,type:'user/message',data:{role:'user',content:[]}}];
- const session={id:'compaction-fallback',ownEvents:()=>events,eventAt:n=>events.find(e=>e.seq===n),deriveEventMessage:e=>e?.type==='user/message'?e.data:null,surface:{nodes:[2,4]}};
+ const session={id:'compaction-fallback',snapshotEvents:()=>events,eventAt:n=>events.find(e=>e.seq===n),deriveEventMessage:e=>e?.type==='user/message'?e.data:null,surface:{nodes:[2,4]}};
  const engine={compactRegion:async(...args)=>{calls.push(args);return 'native'}};
  const dispose=constrainCompaction(engine,{enabled:async()=>true},(id,e)=>warnings.push(e.message));
  assert.equal(await engine.compactRegion(2,4,{session}), 'native');assert.deepEqual(calls[0].slice(0,2),[2,4]);assert.equal(warnings.length,1);dispose();
