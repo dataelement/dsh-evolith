@@ -7,7 +7,7 @@ import { isTrustedRequest, sendJson, readJson } from "./web-api.js";
 import { sessionEvents } from "./session-events.js";
 import { messageText } from "./episode.js";
 import { replacePrefix, constrainCompaction } from "./evolith-window.js";
-import { VerifiedMemoryStore, verifiedMemoryTool, VERIFIED_MEMORY_INSTRUCTION } from "./verified-memory.js";
+import { VerifiedMemoryStore, verifiedMemoryTool, VERIFIED_MEMORY_INSTRUCTION, formatMemoryHeadings } from "./verified-memory.js";
 const disabledError = () => Object.assign(new Error("Evolith已关闭，未发送数据"), { code: "EVOLITH_DISABLED" });
 const sessionKind = header => header?.origin === "subagent" || header?.delegationDepth > 0 ? "subagent" : "main";
 
@@ -418,7 +418,7 @@ function installEvolithBridge(ctx, config = {}, deps = {}) {
       views.set(id, state);degraded.delete(id);
       return append ? { ...decision, messages: [...decision.messages, {
         id: memoryId,
-        role: "user",source: { kind: "user" },content: [{ type: "text", text: delta.message_text }]
+        role: "user",source: { kind: "user" },content: [{ type: "text", text: formatMemoryHeadings(delta.message_text) }]
       }] } : decision;
     };
     try {

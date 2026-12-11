@@ -66,6 +66,7 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
         const memory=request.messages.filter(m=>m.id?.startsWith('dsh-interval-memory:'));
         assert.equal(new Set(memory.map(m=>m.id)).size,memory.length,'Duplicate memory message IDs');
         if(enabled&&turn>=5)assert.ok(memory.length,'Expected frozen memory is missing from the real model request');
+        if(verificationProbe&&turn>=5)assert.ok(memory.some(m=>m.content.some(b=>b.text?.includes('[Memory id:regression-confirmed-fact]'))),'Model request did not receive the explicit id heading');
         if(!enabled)assert.equal(memory.length,0,'Memory leaked into disabled session');
         if(step===1&&enabled&&!memoryFailure){
           const state=calls.filter(x=>x.path==='prepare').at(-1).response;
@@ -260,6 +261,9 @@ for(const [name,memory_id] of [
   ['memory_usage_tool_resolves_memory_id_in_native_loop','regression-confirmed-fact'],
   ['memory_usage_tool_accepts_copied_label_in_native_loop','Memory regression-confirmed-fact'],
   ['memory_usage_tool_accepts_copied_heading_in_native_loop','[Memory regression-confirmed-fact]'],
+  ['memory_usage_tool_accepts_explicit_id_heading_in_native_loop','[Memory id:regression-confirmed-fact]'],
+  ['memory_usage_tool_accepts_explicit_id_label_in_native_loop','Memory id:regression-confirmed-fact'],
+  ['memory_usage_tool_accepts_explicit_id_value_in_native_loop','id:regression-confirmed-fact'],
   ['memory_usage_tool_skips_unknown_id_without_interrupting_turn','Memory not-delivered'],
 ])await check(name,async()=>{
   const rs=structuredClone(rounds.slice(0,5));

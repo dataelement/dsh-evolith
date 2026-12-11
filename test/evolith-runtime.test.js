@@ -67,6 +67,7 @@ test('v2 first-turn injection can be marked using the copied Memory display labe
  const agent={session};
  const decision=await f.hooks['agent/pre-step']({agent,turn:1,step:1},async()=>f.decision);
  assert.equal(decision.messages.length,2);assert.equal(f.runtime.degraded.has(session.id),false);
+ assert.ok(decision.messages[1].content[0].text.includes('[Memory id:'+id+']'));
  for(const message of decision.messages)session.append('user/message',message,{surfaceOp:'append'});
  const store=new VerifiedMemoryStore();
  const tool=verifiedMemoryTool({agent,consent:f.consent,store,owner:()=>f.consent.owner()});

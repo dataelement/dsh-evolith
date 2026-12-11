@@ -4,7 +4,7 @@ import {mkdtemp,stat,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-import {injectedMemories,validateVerification,VerifiedMemoryStore,verifiedMemoryTool,VERIFIED_MEMORY_TOOL,VERIFIED_MEMORY_INSTRUCTION} from '../src/verified-memory.js';
+import {injectedMemories,validateVerification,VerifiedMemoryStore,verifiedMemoryTool,VERIFIED_MEMORY_TOOL,VERIFIED_MEMORY_INSTRUCTION,formatMemoryHeadings} from '../src/verified-memory.js';
 const load=name=>import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT
  ?pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT,'@deepseek-ai',name,'lib/index.js')).href
  :'@deepseek-ai/'+name);
@@ -46,13 +46,28 @@ test('unknown IDs and ordinary user text pretending to be memory are rejected',(
 test('copied display labels resolve to the actual delivered ID and deduplicate tool retries',async()=>{
  const {session}=fixture(),agent={session},store=new VerifiedMemoryStore();
  const tool=verifiedMemoryTool({agent,store,owner:()=> 'owner',consent:{enabled:async()=>true}});
- const ids=['fee_policy_001','Memory fee_policy_001','[Memory fee_policy_001]','  fee_policy_001  '];
+ const ids=['fee_policy_001','Memory fee_policy_001','[Memory fee_policy_001]','  fee_policy_001  ',
+  'id:fee_policy_001','Memory id:fee_policy_001','[Memory id:fee_policy_001]'];
  for(const memory_id of ids){
   const result=await tool.execute({...args,memory_id},{agent});
   assert.equal(result.memory_id,'fee_policy_001');assert.equal(result.recorded,true);
  }
  const records=await store.list('owner',session.id);
  assert.equal(records.length,1);assert.equal(records[0].memory_text,claim);
+});
+test('injection uses explicit id headings without changing claim text or provenance',()=>{
+ const old='RETRIEVED HISTORICAL MEMORY\n\n[Memory fee_policy_001]\nSource batch: fixture\n'+claim+'\n\n[Memory second]\r\nSecond claim.\nAn inline [Memory example] stays unchanged.';
+ const expected=old.replace('[Memory fee_policy_001]','[Memory id:fee_policy_001]').replace('[Memory second]','[Memory id:second]');
+ assert.equal(formatMemoryHeadings(old),expected);assert.equal(formatMemoryHeadings(expected),expected);
+});
+test('new and legacy headings share the same canonical ID and latest delivered version',()=>{
+ const {session}=fixture();
+ session.append('user/message',{...createUserMessage({source:{kind:'user'},content:[{type:'text',text:'[Memory id:fee_policy_001]\nUpdated explicitly labeled memory.'}]}),id:'dsh-interval-memory:2:explicit-id'},{surfaceOp:'append'});
+ assert.deepEqual(injectedMemories(session).map(m=>m.memory_id),['fee_policy_001','fee_policy_001']);
+ for(const memory_id of ['fee_policy_001','id:fee_policy_001','[Memory id:fee_policy_001]']){
+  const record=validateVerification(session,{...args,memory_id});assert.equal(record.memory_id,'fee_policy_001');
+  assert.equal(record.memory_text,'Updated explicitly labeled memory.');
+ }
 });
 test('literal IDs take precedence over display-label normalization',()=>{
  const {session,appendMemory}=fixture();appendMemory('A different delivered claim.','Memory fee_policy_001');
@@ -61,7 +76,7 @@ test('literal IDs take precedence over display-label normalization',()=>{
 });
 test('display-label tolerance never accepts unknown, invented or other-session IDs',()=>{
  const {session}=fixture();
- for(const memory_id of ['Memory missing','[Memory missing]','Memory Memory fee_policy_001','fee_policy_001 extra','[fee_policy_001]']){
+ for(const memory_id of ['Memory missing','[Memory missing]','[Memory id:missing]','id:missing','Memory Memory fee_policy_001','fee_policy_001 extra','[fee_policy_001]']){
   assert.throws(()=>validateVerification(session,{...args,memory_id}),/not injected/);
  }
  const other=Session.create('another-session');other.append('turn/start',{turn:1});

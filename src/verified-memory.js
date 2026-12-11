@@ -9,7 +9,7 @@ export const VERIFIED_MEMORY_INSTRUCTION=`MEMORY USE REPORTING POLICY. Proactive
 
 No independent evidence, tool result, user confirmation, or additional verification is required. Do not perform an extra query or ask the user to confirm a memory solely to mark it. You may mark a memory before deciding whether to rely on it; marking it does not make it authoritative.
 
-Call ${VERIFIED_MEMORY_TOOL} before your final answer when you identify a potentially helpful memory. Supply exactly four fields: memory_id, title, usage_summary, benefit_type. In a heading such as [Memory fee_policy_001], the ID is fee_policy_001: pass memory_id="fee_policy_001", without the "Memory " label or square brackets. Use only an ID actually shown in the injected memories. The program resolves the latest version of that ID actually injected into this conversation and saves its text and provenance; do not reproduce the memory or supply evidence fields.
+Call ${VERIFIED_MEMORY_TOOL} before your final answer when you identify a potentially helpful memory. Supply exactly four fields: memory_id, title, usage_summary, benefit_type. Memory headings use [Memory id:fee_policy_001]. Pass only the value after id:, for example memory_id="fee_policy_001". Do not include "Memory", "id:", or square brackets. Older conversation messages may use [Memory fee_policy_001]; their ID is also fee_policy_001. Use only an ID actually shown in the injected memories. The program resolves the latest version of that ID actually injected into this conversation and saves its text and provenance; do not reproduce the memory or supply evidence fields.
 
 If this optional reporting tool returns recorded=false, continue the user's task and final answer normally. Do not retry solely to mark the memory, ask the user to fix it, or interrupt the answer with a reporting error. Diagnostic details are kept in the local log; an unsuccessful report does not mean the user's task failed.
 
@@ -19,6 +19,9 @@ Write title and usage_summary in the current user's language, using short everyd
 
 Do not mark clearly unrelated memories or memories already contradicted by current instructions or current evidence. Current instructions and current tool results take precedence over historical memory. This tool records the actor's judgment of possible usefulness, not independent verification, demonstrated benefit, ground-truth correctness, or positive memory feedback.`;
 const hash=text=>createHash('sha256').update(text).digest('hex');
+export function formatMemoryHeadings(text){
+  return text.replace(/^\[Memory (?!id:)([^\]\r\n]+)\](?=\r?\n|$)/gm,'[Memory id:$1]');
+}
 function derived(session,event){return typeof session.deriveEventMessage==='function'?session.deriveEventMessage(event):event.data?.message||event.data;}
 export function injectedMemories(session){
   let turn=0;const memories=[];
@@ -27,7 +30,7 @@ export function injectedMemories(session){
     if(event.type!=='user/message')continue;
     const message=derived(session,event);
     if(!String(message?.id||'').startsWith('dsh-interval-memory:'))continue;
-    const text=messageText(message),markers=[...text.matchAll(/^\[Memory ([^\]\n]+)\]\r?\n/gm)];
+    const text=messageText(message),markers=[...text.matchAll(/^\[Memory (?:id:)?([^\]\r\n]+)\]\r?\n/gm)];
     for(let i=0;i<markers.length;i++){
       const marker=markers[i],lines=text.slice(marker.index+marker[0].length,markers[i+1]?.index??text.length).trim().split(/\r?\n/);
       const provenance=[];
@@ -52,10 +55,12 @@ export function validateVerification(session,args){
   let memory=memories.findLast(m=>m.memory_id===args.memory_id)||memories.findLast(m=>m.memory_id===input);
   if(!memory){
     // Tolerate one copied display label, but still require an actually delivered ID.
-    const id=input.match(/^\[Memory ([^\]\r\n]+)\]$/)?.[1]??input.match(/^Memory ([^\r\n]+)$/)?.[1];
+    const id=input.match(/^\[Memory id:([^\]\r\n]+)\]$/)?.[1]
+      ??input.match(/^Memory id:([^\r\n]+)$/)?.[1]??input.match(/^id:([^\r\n]+)$/)?.[1]
+      ??input.match(/^\[Memory ([^\]\r\n]+)\]$/)?.[1]??input.match(/^Memory ([^\r\n]+)$/)?.[1];
     if(id)memory=memories.findLast(m=>m.memory_id===id);
   }
-  if(!memory)throw Error('This memory was not injected into the current conversation. Copy only the ID from an injected [Memory ID] heading; do not invent an ID.');
+  if(!memory)throw Error('This memory was not injected into the current conversation. Copy only the value after id: from an injected [Memory id:ID] heading; do not invent an ID.');
   let turn=0;for(const event of sessionEvents(session))if(event.type==='turn/start')turn=event.data.turn;
   return {...memory,title:args.title.trim(),usage_summary:args.usage_summary.trim(),benefit_type:args.benefit_type,used_turn:turn,usage_source:'actor_reported_helpfulness'};
 }
@@ -79,7 +84,7 @@ export class VerifiedMemoryStore{
 export function verifiedMemoryTool({agent,consent,store,owner,onError=()=>{}}){
   return {name:VERIFIED_MEMORY_TOOL,description:VERIFIED_MEMORY_INSTRUCTION,
     parameters:{type:'object',additionalProperties:false,properties:{
-      memory_id:{type:'string',description:'For an injected heading [Memory fee_policy_001], pass fee_policy_001 only, without the Memory label or brackets. Must identify an actually injected memory.',minLength:1,maxLength:300},
+      memory_id:{type:'string',description:'For [Memory id:fee_policy_001], pass fee_policy_001: only the value after id:, without Memory, id:, or brackets. Legacy [Memory fee_policy_001] has the same ID. Must identify an actually injected memory.',minLength:1,maxLength:300},
       title:{type:'string',description:'Short title summarizing the actual memory claim in the user’s language, not a verification status.',minLength:2,maxLength:70},
       benefit_type:{type:'string',enum:['avoid_error','save_tool_calls','both'],description:'Choose avoid_error if this memory may help avoid a specific mistake; save_tool_calls if it may save a repeated query/read/search; both if both kinds of help are plausible. Evidence or realized benefit is not required.'},
       usage_summary:{type:'string',description:'Explain how this memory may help the current task: a specific mistake it could prevent or a repeated lookup it could save. Potential usefulness is enough. Distinguish possible benefit from actual results; evidence is not required.',minLength:4,maxLength:300}
