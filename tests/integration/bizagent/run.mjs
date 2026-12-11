@@ -40,7 +40,7 @@ const errors=[];
 function deadline(work,ms,label){let timer;return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' timed out')),ms)})]).finally(()=>clearTimeout(timer));}
 async function until(check,label){await deadline((async()=>{while(!await check())await new Promise(r=>setTimeout(r,5))})(),3000,label);}
 
-async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowComplete=false,verificationProbe=false,enableAtTurn=1,disableAtTurn=0,reenableAtTurn=0}) {
+async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowComplete=false,verificationProbe=false,verificationMissing=false,enableAtTurn=1,disableAtTurn=0,reenableAtTurn=0}) {
   const ctx=new Context(),temp=await mkdtemp(join(tmpdir(),'bizagent-dsh-'));
   const stats={name,enabled,rounds:0,model_calls:0,tool_calls:0,prepare_turns:[],memory_insertions:[],evictions:[],round_checks:[],status_events:[],background_complete_blocked:false,stable_prefix_checks:0,native_boundary_checks:0};
   let previousRequest,previousSegment;
@@ -119,8 +119,7 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
       }});
     const consent=new EvolithConsent();
     const verificationStore=new VerifiedMemoryStore(join(temp,'verified.json'));
-    const addVerification=verificationStore.add.bind(verificationStore);
-    verificationStore.add=async(...args)=>{const record=await addVerification(...args);stats.tool_calls++;return record;};
+    const verificationCalls=new Set();
     const fakeFetch=async(url,options)=>{
       if(url==='http://memory.test.invalid/v2/evolith/account'){
         return {ok:false,status:404,json:async()=>({detail:'Not found'})};
@@ -193,7 +192,12 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
         const block=handle.agent.session.deriveEventMessage(e);
         assert.equal(block.toolCallId,expectedResults[index].id,'Tool result linked to the wrong call');
         assert.equal(block.isError,false,'DSH tool dispatcher produced an unexpected error');
-        if(expectedResults[index].name===VERIFIED_MEMORY_TOOL){const value=JSON.parse(block.content[0].text);assert.equal(value.recorded,true);assert.equal(value.memory_id,'regression-confirmed-fact');}
+        if(expectedResults[index].name===VERIFIED_MEMORY_TOOL){
+          if(!verificationCalls.has(block.toolCallId)){verificationCalls.add(block.toolCallId);stats.tool_calls++;}
+          const value=JSON.parse(block.content[0].text);assert.equal(value.recorded,!verificationMissing);
+          if(verificationMissing)assert.deepEqual(value,{recorded:false,status:'not_recorded'});
+          else assert.equal(value.memory_id,'regression-confirmed-fact');
+        }
         else assert.equal(block.content[0].text,expectedResults[index].result,'Tool response content changed');
       }
       // Exercise the same strict format admission used when Desktop reopens a log.
@@ -218,11 +222,12 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
       if(slowComplete){assert.equal(sent,0,'Slow memory request unexpectedly finished');stats.idle_while_memory_blocked=handle.agent.status==='idle';release();}
       await until(()=>sent===stats.rounds,'final complete delivered');
       await until(async()=>{try {const data=JSON.parse(await readFile(join(temp,'outbox.json')));return data.queues.every(([,jobs])=>jobs.length===0)} catch{return false}},'memory outbox drained');
-      assert.equal(runtime.logs.length,0,JSON.stringify(runtime.logs));
+      assert.equal(runtime.logs.length,verificationMissing?1:0,JSON.stringify(runtime.logs));
+      if(verificationMissing)assert.match(runtime.logs[0].message,/记忆使用标记已跳过.*not injected/);
     }
     if(!enabled){assert.equal(calls.length,0,'Disabled mode contacted memory service');}
     assert.equal(stats.model_calls,countSteps(rs));assert.equal(stats.tool_calls,countTools(rs));
-    if(verificationProbe){const saved=await verificationStore.list(consent.owner(),handle.agent.session.id);assert.equal(saved.length,1);assert.equal(saved[0].memory_id,'regression-confirmed-fact');assert.equal(saved[0].usage_source,'actor_reported_helpfulness');assert.equal(saved[0].benefit_type,'avoid_error');assert.match(saved[0].memory_text,/not an authorized company execution/);stats.verified_records=saved.length;await consent.set(handle.agent.session.id,false);await runtime.syncVerificationTools(handle.agent);assert.ok(!handle.agent.ctx.get('tools').schemas().some(t=>t.name===VERIFIED_MEMORY_TOOL),'Tool still exposed after opt-out');}
+    if(verificationProbe){const saved=await verificationStore.list(consent.owner(),handle.agent.session.id);assert.equal(saved.length,verificationMissing?0:1);if(!verificationMissing){assert.equal(saved[0].memory_id,'regression-confirmed-fact');assert.equal(saved[0].usage_source,'actor_reported_helpfulness');assert.equal(saved[0].benefit_type,'avoid_error');assert.match(saved[0].memory_text,/not an authorized company execution/);}stats.verified_records=saved.length;await consent.set(handle.agent.session.id,false);await runtime.syncVerificationTools(handle.agent);assert.ok(!handle.agent.ctx.get('tools').schemas().some(t=>t.name===VERIFIED_MEMORY_TOOL),'Tool still exposed after opt-out');}
     stats.prune_events=handle.agent.session.snapshotEvents().filter(e=>e.type==='compaction/prune').length;
     stats.api_calls=calls.map(c=>({path:c.path,turn:c.turn}));
     return stats;
@@ -251,10 +256,15 @@ await check('full_case_memory_on',async()=>{const s=await runReplay({name:'memor
 await check('slow_memory_completion_does_not_keep_agent_running',async()=>{const s=await runReplay({name:'slow_complete',rs:rounds.slice(0,1),slowComplete:true});assert.equal(s.idle_while_memory_blocked,true);return {idle_while_memory_blocked:true}});
 await check('memory_failure_is_visible_and_turn_closes',async()=>{const s=await runReplay({name:'memory_failure',rs:rounds.slice(0,1),memoryFailure:true});assert.equal(s.error_surfaced,true);return {error_surfaced:true}});
 
-await check('memory_usage_tool_resolves_memory_id_in_native_loop',async()=>{
+for(const [name,memory_id] of [
+  ['memory_usage_tool_resolves_memory_id_in_native_loop','regression-confirmed-fact'],
+  ['memory_usage_tool_accepts_copied_label_in_native_loop','Memory regression-confirmed-fact'],
+  ['memory_usage_tool_accepts_copied_heading_in_native_loop','[Memory regression-confirmed-fact]'],
+  ['memory_usage_tool_skips_unknown_id_without_interrupting_turn','Memory not-delivered'],
+])await check(name,async()=>{
   const rs=structuredClone(rounds.slice(0,5));
-  rs[4].steps.splice(-1,0,{text:'',calls:[{id:'case022-verify-memory-1',name:VERIFIED_MEMORY_TOOL,arguments:{benefit_type:'avoid_error',memory_id:'regression-confirmed-fact',title:'银行受理不代表公司已授权',usage_summary:'根据记忆区分银行受理与公司授权，规避把银行受理误当成公司批准的风险。'},result:'',is_error:false}]});
-  const s=await runReplay({name:'verified_memory',rs,verificationProbe:true});return {verified_records:s.verified_records,real_tool_dispatched:true,tool_removed_on_connection_reset:true};
+  rs[4].steps.splice(-1,0,{text:'',calls:[{id:'case022-verify-memory-1',name:VERIFIED_MEMORY_TOOL,arguments:{benefit_type:'avoid_error',memory_id,title:'银行受理不代表公司已授权',usage_summary:'根据记忆区分银行受理与公司授权，规避把银行受理误当成公司批准的风险。'},result:'',is_error:false}]});
+  const s=await runReplay({name,rs,verificationProbe:true,verificationMissing:memory_id==='Memory not-delivered'});return {verified_records:s.verified_records,real_tool_dispatched:true,turn_completed:true,tool_removed_on_connection_reset:true};
 });
 
 // Evaluate the shipped stylesheet using a real DOM/CSS engine. No user app is controlled.

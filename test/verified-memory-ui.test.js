@@ -57,6 +57,11 @@ test('failures, unrelated tools, historical replay and unmounted sessions never 
  const f=await popupFixture();f.emit(start(1,1));f.emit(call(1,2,'failed'));f.emit(result(1,3,'failed',{isError:true}));f.emit(call(1,4,'other','bash'));f.emit(result(1,5,'other'));f.emit(call(1,6,'historical'),'prepend');f.emit(result(1,7,'historical'),'prepend');assert.equal(f.opened.length,0);
  f.cleanup();f.emit(call(1,8,'after-unmount'));f.emit(result(1,9,'after-unmount'));assert.equal(f.opened.length,0);
 });
+test('a skipped optional memory report never opens the sidebar or displays a success card',async()=>{
+ const f=await popupFixture();f.emit(start(2,5));f.emit(call(2,6,'skipped'));
+ f.emit(result(2,7,'skipped',{content:[{type:'text',text:JSON.stringify({recorded:false,status:'not_recorded'})}]}));
+ assert.equal(f.opened.length,0);f.cleanup();
+});
 test('composer no longer contains the session-wide benefit trigger',async()=>{
  const f=await popupFixture();assert.ok(!f.nodes(f.tree).some(n=>n.props.className?.includes('dsh-evolith-benefit-trigger')));assert.equal(f.opened.length,0);f.cleanup();
 });

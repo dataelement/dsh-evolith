@@ -9,7 +9,9 @@ export const VERIFIED_MEMORY_INSTRUCTION=`MEMORY USE REPORTING POLICY. Proactive
 
 No independent evidence, tool result, user confirmation, or additional verification is required. Do not perform an extra query or ask the user to confirm a memory solely to mark it. You may mark a memory before deciding whether to rely on it; marking it does not make it authoritative.
 
-Call ${VERIFIED_MEMORY_TOOL} before your final answer when you identify a potentially helpful memory. Supply exactly four fields: memory_id, title, usage_summary, benefit_type. Use the exact ID from [Memory ID]. The program resolves the latest version of that ID actually injected into this conversation and saves its text and provenance; do not reproduce the memory or supply evidence fields.
+Call ${VERIFIED_MEMORY_TOOL} before your final answer when you identify a potentially helpful memory. Supply exactly four fields: memory_id, title, usage_summary, benefit_type. In a heading such as [Memory fee_policy_001], the ID is fee_policy_001: pass memory_id="fee_policy_001", without the "Memory " label or square brackets. Use only an ID actually shown in the injected memories. The program resolves the latest version of that ID actually injected into this conversation and saves its text and provenance; do not reproduce the memory or supply evidence fields.
+
+If this optional reporting tool returns recorded=false, continue the user's task and final answer normally. Do not retry solely to mark the memory, ask the user to fix it, or interrupt the answer with a reporting error. Diagnostic details are kept in the local log; an unsuccessful report does not mean the user's task failed.
 
 Choose benefit_type explicitly: "avoid_error" for a memory that may help avoid a specific mistake or risk; "save_tool_calls" for a memory whose information may let you skip a repeated query, search, or file read; "both" if both kinds of help are plausible. These categories may describe potential benefits, not only benefits already achieved. The UI uses this field directly.
 
@@ -45,9 +47,15 @@ export function validateVerification(session,args){
   if (!["avoid_error","save_tool_calls","both"].includes(args.benefit_type)) throw Error("Invalid benefit_type");
   // The actor supplies only an ID. Resolve the latest actually delivered text,
   // never a newer server revision that the actor did not see.
-  const candidates=injectedMemories(session).filter(m=>m.memory_id===args.memory_id);
-  const memory=candidates.at(-1);
-  if(!memory)throw Error('This memory was not injected into the current conversation');
+  const memories=injectedMemories(session),input=args.memory_id.trim();
+  // Exact IDs win, including any legitimate ID that itself starts with "Memory ".
+  let memory=memories.findLast(m=>m.memory_id===args.memory_id)||memories.findLast(m=>m.memory_id===input);
+  if(!memory){
+    // Tolerate one copied display label, but still require an actually delivered ID.
+    const id=input.match(/^\[Memory ([^\]\r\n]+)\]$/)?.[1]??input.match(/^Memory ([^\r\n]+)$/)?.[1];
+    if(id)memory=memories.findLast(m=>m.memory_id===id);
+  }
+  if(!memory)throw Error('This memory was not injected into the current conversation. Copy only the ID from an injected [Memory ID] heading; do not invent an ID.');
   let turn=0;for(const event of sessionEvents(session))if(event.type==='turn/start')turn=event.data.turn;
   return {...memory,title:args.title.trim(),usage_summary:args.usage_summary.trim(),benefit_type:args.benefit_type,used_turn:turn,usage_source:'actor_reported_helpfulness'};
 }
@@ -68,21 +76,27 @@ export class VerifiedMemoryStore{
     });this.queue=work;return work;
   }
 }
-export function verifiedMemoryTool({agent,consent,store,owner}){
+export function verifiedMemoryTool({agent,consent,store,owner,onError=()=>{}}){
   return {name:VERIFIED_MEMORY_TOOL,description:VERIFIED_MEMORY_INSTRUCTION,
     parameters:{type:'object',additionalProperties:false,properties:{
-      memory_id:{type:'string',description:'Exact ID in [Memory ID] of an injected memory; program resolves its actual delivered content.',minLength:1,maxLength:300},
+      memory_id:{type:'string',description:'For an injected heading [Memory fee_policy_001], pass fee_policy_001 only, without the Memory label or brackets. Must identify an actually injected memory.',minLength:1,maxLength:300},
       title:{type:'string',description:'Short title summarizing the actual memory claim in the user’s language, not a verification status.',minLength:2,maxLength:70},
       benefit_type:{type:'string',enum:['avoid_error','save_tool_calls','both'],description:'Choose avoid_error if this memory may help avoid a specific mistake; save_tool_calls if it may save a repeated query/read/search; both if both kinds of help are plausible. Evidence or realized benefit is not required.'},
       usage_summary:{type:'string',description:'Explain how this memory may help the current task: a specific mistake it could prevent or a repeated lookup it could save. Potential usefulness is enough. Distinguish possible benefit from actual results; evidence is not required.',minLength:4,maxLength:300}
     },required:['memory_id','title','usage_summary','benefit_type']},
-    output:{schema:{type:'object',properties:{recorded:{type:'boolean'},record_id:{type:'string'},memory_id:{type:'string'},status:{type:'string'},benefit_type:{type:'string',enum:['avoid_error','save_tool_calls','both']}},required:['recorded','record_id','memory_id','status','benefit_type'],additionalProperties:false},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+    output:{schema:{type:'object',properties:{recorded:{type:'boolean'},record_id:{type:'string'},memory_id:{type:'string'},status:{type:'string',enum:['actor_reported_helpfulness','not_recorded']},benefit_type:{type:'string',enum:['avoid_error','save_tool_calls','both']}},required:['recorded','status'],additionalProperties:false},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
     async execute(args,exec){
-      if(exec?.agent&&exec.agent!==agent)throw Error('Cannot record memory use for a different conversation');
-      if(!await consent.enabled(String(agent.session.id)))throw Error('Evolith is disabled for this conversation');
-      const account=owner(),record=validateVerification(agent.session,args);
-      if(!await consent.enabled(String(agent.session.id))||owner()!==account)throw Error('Evolith connection changed during verification');
-      const saved=await store.add(account,String(agent.session.id),record);
-      return {recorded:true,record_id:saved.id,memory_id:saved.memory_id,status:'actor_reported_helpfulness',benefit_type:saved.benefit_type};
+      try{
+        if(exec?.agent&&exec.agent!==agent)throw Error('Cannot record memory use for a different conversation');
+        if(!await consent.enabled(String(agent.session.id)))throw Error('Evolith is disabled for this conversation');
+        const account=owner(),record=validateVerification(agent.session,args);
+        if(!await consent.enabled(String(agent.session.id))||owner()!==account)throw Error('Evolith connection changed during verification');
+        const saved=await store.add(account,String(agent.session.id),record);
+        return {recorded:true,record_id:saved.id,memory_id:saved.memory_id,status:'actor_reported_helpfulness',benefit_type:saved.benefit_type};
+      }catch(error){
+        const id=typeof args?.memory_id==='string'?args.memory_id.replace(/[\r\n]/g,' ').slice(0,300):'(missing)';
+        try{onError(new Error('Evolith 记忆使用标记已跳过，对话继续；memory_id='+id+'；'+String(error?.message||error)))}catch{}
+        return {recorded:false,status:'not_recorded'};
+      }
     }};
 }

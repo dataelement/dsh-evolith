@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installEvolithBridge } from "../src/evolith-runtime.js";
 import { EvolithConsent } from "../src/evolith-consent.js";
+import { VerifiedMemoryStore, verifiedMemoryTool } from "../src/verified-memory.js";
 async function fixture(fetchImpl, options = {}) {
   const hooks = {}, routes = [];
   const ctx = { sessionPersistence: options.sessionPersistence, sessionQuery: options.sessionQuery, on: (n, f) => {
@@ -52,6 +53,28 @@ test("enabled session uses opt-in endpoint and appends delta after user", async 
   assert.equal(result.messages[1].content[0].text, "historical memory");
   assert.equal(calls.length, 1);
   assert.ok(calls[0].url.endsWith("/v1/evolith/prepare"));
+});
+test('v2 first-turn injection can be marked using the copied Memory display label',async()=>{
+ const load=name=>import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT
+  ?pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT,'@deepseek-ai',name,'lib/index.js')).href
+  :'@deepseek-ai/'+name);
+ const {Session}=await load('dsh-session');
+ const id='observation_ep7_user_query_product',claim='Synthetic product memory for ID-format regression.';
+ const f=await fixture(async()=>({ok:true,json:async()=>({turn:1,evicted_through:0,committed_turns:0,
+  memory_delta:{delivery_id:'a'.repeat(64),message_text:'RETRIEVED HISTORICAL MEMORY\n\n[Memory '+id+']\n'+claim}})}),{protocol:2});
+ const session=Session.create('v2-first-turn-memory');session.append('turn/start',{turn:1});session.append('step/start',{turn:1,step:1});
+ await f.consent.set(session.id,true);
+ const agent={session};
+ const decision=await f.hooks['agent/pre-step']({agent,turn:1,step:1},async()=>f.decision);
+ assert.equal(decision.messages.length,2);assert.equal(f.runtime.degraded.has(session.id),false);
+ for(const message of decision.messages)session.append('user/message',message,{surfaceOp:'append'});
+ const store=new VerifiedMemoryStore();
+ const tool=verifiedMemoryTool({agent,consent:f.consent,store,owner:()=>f.consent.owner()});
+ const result=await tool.execute({memory_id:'Memory '+id,title:'产品信息',usage_summary:'这条记忆可能帮助解释产品信息。',benefit_type:'both'},{agent});
+ assert.equal(result.recorded,true);assert.equal(result.memory_id,id);
+ const [record]=await store.list(f.consent.owner(),session.id);
+ assert.equal(record.memory_text,claim);assert.equal(record.used_turn,1);
+ assert.equal(f.runtime.logs.length,0);
 });
 test("connection revocation while read is pending prevents injection or window movement", async () => {
   let finish, started;

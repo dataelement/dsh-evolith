@@ -82,7 +82,7 @@ test('settings keeps connection and collapsed local errors without legacy panels
   const f = await fixture()
   const tree = f.render(), text = f.text(tree)
   assert.match(text, /线上服务连接/)
-  assert.match(text, /本地错误日志/)
+  assert.match(text, /本地诊断日志/)
   assert.doesNotMatch(text, /记忆处理状态|已加入的工作区|会话处理与失败重试|真实项目名/)
   const detail = f.nodes(tree).find(n => n.type === 'details')
   assert.ok(detail)

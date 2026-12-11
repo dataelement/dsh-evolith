@@ -81,7 +81,7 @@ function installEvolithBridge(ctx, config = {}, deps = {}) {
     if(!enabled)return;
     const tools=agent.ctx?.get?.('tools'),prompt=agent.ctx?.get?.('systemPrompt');
     if(!tools?.register||!prompt?.section)throw Error('当前DSH缺少会话工具或提示词服务，无法启用记忆使用记录工具');
-    const unregister=tools.register(verifiedMemoryTool({agent,consent,store:verificationStore,owner:()=>consent.owner()}));
+    const unregister=tools.register(verifiedMemoryTool({agent,consent,store:verificationStore,owner:()=>consent.owner(),onError:error}));
     let removeInstruction;
     try{removeInstruction=prompt.section({name:'evolith:verified-memory-policy',order:900,text:VERIFIED_MEMORY_INSTRUCTION})}catch(e){unregister();throw e}
     const dispose=()=>{unregister();removeInstruction();};

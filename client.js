@@ -339,7 +339,7 @@ window.__ModuleLoader__.load({ id: "dsh-evolith", factory: (require) => {
         const d = await api("check", "POST", {});
         setMessage("连接正常 · " + d.group_id + (d.protocol ? " · v" + d.protocol : ""));
       })), h("p", { style: { margin: 0, fontSize: 13, lineHeight: 1.6, color: "#737b89" } }, "注册后会自动创建默认记忆组和访问密钥。填写账号密钥即可共享该账号的记忆，无需配置 Group ID。"), h("p", { role: "status" }, message)),
-      h("details", { style: { padding: 16, border: "1px solid #e0e2e5", borderRadius: 10 } }, h("summary", null, "本地错误日志（" + (data.errors?.length || 0) + "）"), h("p", { style: { margin: 0, fontSize: 13, lineHeight: 1.6, color: "#737b89" } }, "仅在本地展示客户端报错，不上传到记忆服务器。"), h("pre", { style: { whiteSpace: "pre-wrap", maxHeight: 300, overflow: "auto" } }, data.errors?.length ? data.errors.map((x) => x.at + " " + x.message).join("\n") : "暂无错误"))
+      h("details", { style: { padding: 16, border: "1px solid #e0e2e5", borderRadius: 10 } }, h("summary", null, "本地诊断日志（" + (data.errors?.length || 0) + "）"), h("p", { style: { margin: 0, fontSize: 13, lineHeight: 1.6, color: "#737b89" } }, "仅在本地展示客户端错误和界面提示，不上传到记忆服务器。界面布局提示不代表记忆请求失败。"), h("pre", { style: { whiteSpace: "pre-wrap", maxHeight: 300, overflow: "auto" } }, data.errors?.length ? data.errors.map((x) => x.at + " " + (["ResizeObserver loop completed with undelivered notifications.", "ResizeObserver loop limit exceeded"].includes(x.message) ? "[界面布局提示] " : "[错误] ") + x.message).join("\n") : "暂无诊断记录"))
     );
   }
   function apply(ctx) {
