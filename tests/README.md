@@ -38,7 +38,8 @@ npm test
 
 - 开发依赖由仓库 `package-lock.json` 固定；建议 Node 24。
 - macOS优先使用 `/Applications/DSH Desktop.app` 的运行时及内核，不启动/重启用户应用。
-- 无Desktop环境时设置 `DSH_TEST_NODE` 为Node可执行文件，`DSH_KERNEL_ROOT` 为完整DSH 0.2.2内核的node_modules。普通Node无法直接加载Electron ASAR，不能只指定ASAR路径而不使用相应运行时。
+- 无 Desktop 环境时设置 `DSH_TEST_NODE` 为 Node 可执行文件，`DSH_KERNEL_ROOT` 为完整 DSH 内核的 `node_modules`。普通 Node 无法直接加载 Electron ASAR，不能只指定 ASAR 路径而不使用相应运行时。
+- 原生测试使用 DSH 自带的版本检查器验证最低版本和后续预发布版。回放同时支持旧版会话接口和 0.3.0-rc.2 的独立会话存储、数据服务及工具注册表。请使用同一内核版本的组件。
 - `DSH_TEST_RESULTS` 可指定统一报告根目录。
 - `DSH_JSDOM_ENTRY` 可显式指定DOM检查依赖；默认使用本仓库的jsdom。
 - `npm run test:unit` 和 `npm run test:bizagent` 是显式部分运行，HTML/JSON/终端会标明哪些阶段未执行，不能视为完整检查通过。

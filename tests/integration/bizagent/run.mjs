@@ -1,4 +1,5 @@
 /** Deterministic BizAgentBench case_022 against the installed DSH kernel. */
+import { sessionFactory } from '../../../scripts/session-factory.mjs';
 import assert from 'node:assert/strict';
 import {readFile, writeFile, mkdir, mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -20,7 +21,14 @@ const fixture=JSON.parse(fixtureBytes);
 const load=name=>import(pathToFileURL(join(kernel,'@deepseek-ai',name,'lib/index.js')).href);
 const {Context}=await load('cordis');
 const llm=await load('dsh-llm');
-const {Session}=await load('dsh-session');
+const Session = await sessionFactory(load);
+const splitSession = !(await load('dsh-session')).Session;
+const sessionServices = splitSession ? ['dsh-session-data-persisted', 'dsh-session-store'] : ['dsh-session'];
+const toolRegistry = splitSession ? 'dsh-tool-registry-native' : 'dsh-tool-executor-native';
+function agentTools(agent) {
+  const tools = agent.ctx.get('tools');
+  return tools.schemas ? tools.schemas() : tools.getAll(agent);
+}
 const {sessionFormatCatalog}=await load('dsh-session-format-catalog');
 const {installEvolithBridge}=await import(pathToFileURL(join(bridge,'src/evolith-runtime.js')));
 const {EvolithConsent}=await import(pathToFileURL(join(bridge,'src/evolith-consent.js')));
@@ -49,7 +57,7 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
   const calls=[];
   try {
     // Use genuine installed services; no hand-written Session or Agent loop.
-    for(const name of ['dsh-session','dsh-session-projection','dsh-agent','dsh-llm','dsh-system-prompt','dsh-tools','dsh-tool-executor-native','dsh-agent-loop','dsh-token-meter']) {
+    for(const name of [...sessionServices,'dsh-session-projection','dsh-agent','dsh-llm','dsh-system-prompt','dsh-tools',toolRegistry,'dsh-agent-loop','dsh-token-meter']) {
       const module=await load(name);
       await ctx.plugin(module.default || module,name==='dsh-agent-loop'?{agents:[],maxParallelToolCalls:1}:name==='dsh-system-prompt'?{includeHarnessIdentity:false}:{});
     }
@@ -158,7 +166,7 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
     if(enabled)await consent.set('bizagent-regression-'+name,true);else await consent.resetForConnection('bizagent-regression-'+name);
     handle=await ctx.agents.create({sessionId:'bizagent-regression-'+name,agentOptions:{provider:'bizagent-replay',model:'recorded-case-022'}});
     if(enabled&&!verificationProbe){await consent.set(handle.agent.session.id,true);await runtime.syncVerificationTools(handle.agent);}
-    if(verificationProbe){await consent.resetForConnection('another-disabled-conversation');const other=await ctx.agents.create({sessionId:'another-disabled-conversation',agentOptions:{provider:'bizagent-replay',model:'recorded-case-022'}});try{assert.ok(!other.agent.ctx.get('tools').schemas().some(t=>t.name===VERIFIED_MEMORY_TOOL),'Verification tool leaked into another disabled conversation')}finally{await other.dispose()}}
+    if(verificationProbe){await consent.resetForConnection('another-disabled-conversation');const other=await ctx.agents.create({sessionId:'another-disabled-conversation',agentOptions:{provider:'bizagent-replay',model:'recorded-case-022'}});try{assert.ok(!agentTools(other.agent).some(t=>t.name===VERIFIED_MEMORY_TOOL),'Verification tool leaked into another disabled conversation')}finally{await other.dispose()}}
 
     for(const [i,r] of rs.entries()){
       turn=i+1;step=0;
@@ -228,7 +236,7 @@ async function runReplay({name,enabled=true,rs=rounds,memoryFailure=false,slowCo
     }
     if(!enabled){assert.equal(calls.length,0,'Disabled mode contacted memory service');}
     assert.equal(stats.model_calls,countSteps(rs));assert.equal(stats.tool_calls,countTools(rs));
-    if(verificationProbe){const saved=await verificationStore.list(consent.owner(),handle.agent.session.id);assert.equal(saved.length,verificationMissing?0:1);if(!verificationMissing){assert.equal(saved[0].memory_id,'regression-confirmed-fact');assert.equal(saved[0].usage_source,'actor_reported_helpfulness');assert.equal(saved[0].benefit_type,'avoid_error');assert.match(saved[0].memory_text,/not an authorized company execution/);}stats.verified_records=saved.length;await consent.set(handle.agent.session.id,false);await runtime.syncVerificationTools(handle.agent);assert.ok(!handle.agent.ctx.get('tools').schemas().some(t=>t.name===VERIFIED_MEMORY_TOOL),'Tool still exposed after opt-out');}
+    if(verificationProbe){const saved=await verificationStore.list(consent.owner(),handle.agent.session.id);assert.equal(saved.length,verificationMissing?0:1);if(!verificationMissing){assert.equal(saved[0].memory_id,'regression-confirmed-fact');assert.equal(saved[0].usage_source,'actor_reported_helpfulness');assert.equal(saved[0].benefit_type,'avoid_error');assert.match(saved[0].memory_text,/not an authorized company execution/);}stats.verified_records=saved.length;await consent.set(handle.agent.session.id,false);await runtime.syncVerificationTools(handle.agent);assert.ok(!agentTools(handle.agent).some(t=>t.name===VERIFIED_MEMORY_TOOL),'Tool still exposed after opt-out');}
     stats.prune_events=handle.agent.session.snapshotEvents().filter(e=>e.type==='compaction/prune').length;
     stats.api_calls=calls.map(c=>({path:c.path,turn:c.turn}));
     return stats;

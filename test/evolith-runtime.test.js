@@ -1,3 +1,4 @@
+import { sessionFactory } from '../scripts/session-factory.mjs';
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -9,6 +10,25 @@ import assert from "node:assert/strict";
 import { installEvolithBridge } from "../src/evolith-runtime.js";
 import { EvolithConsent } from "../src/evolith-consent.js";
 import { VerifiedMemoryStore, verifiedMemoryTool } from "../src/verified-memory.js";
+
+const load = name => import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT
+  ? pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT, "@deepseek-ai", name, "lib/index.js")).href
+  : "@deepseek-ai/" + name);
+const Session = await sessionFactory(load);
+if (process.env.DSH_EVOLITH_TEST_KERNEL_ROOT) {
+  test("DSH version checks keep the lower bound and admit newer releases and prereleases", async () => {
+    const { evaluatePluginCompatibility } = await load("dsh-app-boot");
+    const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    // DSH checks engines first and only consults peers when engines.dsh is absent.
+    const { engines, ...peersOnly } = manifest;
+    for (const version of ["0.2.0-rc.2", "0.2.1-rc.2", "0.2.2-alpha.1", "0.2.3-alpha.3", "0.3.0-rc.2", "0.3.0", "1.0.0-beta.1", "2.0.0"]) {
+      assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, "engines.dsh: " + version);
+      assert.equal(evaluatePluginCompatibility(peersOnly, {}, version), undefined, "DSH peers: " + version);
+    }
+    assert.ok(evaluatePluginCompatibility(manifest, {}, "0.2.0-rc.1"));
+  });
+}
+
 async function fixture(fetchImpl, options = {}) {
   const hooks = {}, routes = [];
   const ctx = { sessionPersistence: options.sessionPersistence, sessionQuery: options.sessionQuery, on: (n, f) => {
@@ -55,10 +75,6 @@ test("enabled session uses opt-in endpoint and appends delta after user", async 
   assert.ok(calls[0].url.endsWith("/v1/evolith/prepare"));
 });
 test('v2 first-turn injection can be marked using the copied Memory display label',async()=>{
- const load=name=>import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT
-  ?pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT,'@deepseek-ai',name,'lib/index.js')).href
-  :'@deepseek-ai/'+name);
- const {Session}=await load('dsh-session');
  const id='observation_ep7_user_query_product',claim='Synthetic product memory for ID-format regression.';
  const f=await fixture(async()=>({ok:true,json:async()=>({turn:1,evicted_through:0,committed_turns:0,
   memory_delta:{delivery_id:'a'.repeat(64),message_text:'RETRIEVED HISTORICAL MEMORY\n\n[Memory '+id+']\n'+claim}})}),{protocol:2});
@@ -103,8 +119,7 @@ test("new sessions default on independently of another session choice", async ()
   assert.equal(await store.enabled("b"), true);
 });
 test("real DSH events retain public assistant/tool history and stable system prefix", async () => {
-  const { Session } = await import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT ? pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT,"@deepseek-ai/dsh-session/lib/index.js")).href : "@deepseek-ai/dsh-session");
-  const { createUserMessage, createAssistantMessage, createToolResultMessage, createSystemMessage } = await import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT ? pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT,"@deepseek-ai/dsh-llm/lib/index.js")).href : "@deepseek-ai/dsh-llm");
+  const { createUserMessage, createAssistantMessage, createToolResultMessage, createSystemMessage } = await load("dsh-llm");
   const { replacePrefix } = await import("../src/evolith-window.js");
   const f = await fixture(async () => {
     throw Error("No network");
@@ -137,8 +152,6 @@ test("real DSH events retain public assistant/tool history and stable system pre
 });
 
 test('a retained cross-round summary does not prevent the next memory injection', async () => {
-  const load = name => import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT ? pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT, '@deepseek-ai', name, 'lib/index.js')).href : '@deepseek-ai/' + name);
-  const { Session } = await load('dsh-session');
   const { createUserMessage } = await load('dsh-llm');
   for (const protocol of [1, 2]) {
     const f = await fixture(async () => ({ ok: true, json: async () => ({

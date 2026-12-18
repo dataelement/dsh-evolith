@@ -1,3 +1,4 @@
+import { sessionFactory } from '../scripts/session-factory.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,stat,rm,writeFile} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {injectedMemories,validateVerification,VerifiedMemoryStore,verifiedMemory
 const load=name=>import(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT
  ?pathToFileURL(join(process.env.DSH_EVOLITH_TEST_KERNEL_ROOT,'@deepseek-ai',name,'lib/index.js')).href
  :'@deepseek-ai/'+name);
-const {Session}=await load('dsh-session');
+const Session = await sessionFactory(load);
 const {createUserMessage}=await load('dsh-llm');
 
 const claim='The processing fee for service A is USD 4.50 when paid by bank transfer.';

@@ -1,4 +1,5 @@
 // Explicit, offline repair. Close Desktop first; default mode validates without writing.
+import { sessionFactory } from './session-factory.mjs';
 import {readFile,writeFile,mkdir,copyFile,stat,open,rename,unlink,mkdtemp,rm} from 'node:fs/promises';
 import {resolve,dirname,join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -20,7 +21,7 @@ for(let i=0;i<args.length;i++){
 if(!values.file||!values.report||apply&&!values['backup-dir'])throw Error('A file and report are required; applying also requires backup-dir');
 const root=process.env.DSH_KERNEL_ROOT||'/Applications/DSH Desktop.app/Contents/Resources/app.asar/node_modules';
 const {sessionFormatCatalog}=await import(pathToFileURL(join(root,'@deepseek-ai/dsh-session-format-catalog/lib/index.js')));
-const {Session}=await import(pathToFileURL(join(root,'@deepseek-ai/dsh-session/lib/index.js')));
+const Session = await sessionFactory(name => import(pathToFileURL(join(root, '@deepseek-ai', name, 'lib/index.js'))));
 const {Context}=await import(pathToFileURL(join(root,'@deepseek-ai/cordis/lib/index.js')));
 const persistence=await import(pathToFileURL(join(root,'@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js')));
 const hash=data=>createHash('sha256').update(data).digest('hex');
