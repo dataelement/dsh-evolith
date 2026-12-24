@@ -48,6 +48,11 @@ window.__ModuleLoader__.load({ id: "dsh-evolith", factory: (require) => {
     side.openTabIn(sessionId,verificationKind,{revealIfOpened:true});
   }
   const openedVerificationTurns=new Set();
+  const autoOpenKey = "dsh-evolith.autoOpenMemory";
+  function autoOpenMemory() {
+    try { return window.localStorage?.getItem(autoOpenKey) !== "false"; }
+    catch { return true; }
+  }
   function watchVerificationResults(source,onVerified,onBenefit){
     const calls=new Map(),seen=new Set();let currentTurn=0,turnOpen=false;
     const observe=(event,notify)=>{
@@ -236,7 +241,7 @@ window.__ModuleLoader__.load({ id: "dsh-evolith", factory: (require) => {
       const dispose=source?.subscribe&&source?.getSnapshot?watchVerificationResults(source,turn=>{
         if(!live||currentSession.current!==sessionId)return;
         const key=sessionId+':'+turn;
-        if(openedVerificationTurns.has(key))return;
+        if(openedVerificationTurns.has(key)||!autoOpenMemory())return;
         openedVerificationTurns.add(key);openVerifications(sessionId,turn);
       }):undefined;
       return()=>{live=false;dispose?.()};
@@ -297,6 +302,8 @@ window.__ModuleLoader__.load({ id: "dsh-evolith", factory: (require) => {
   }
   function Settings() {
     const [url, setUrl] = React.useState(""), [token, setToken] = React.useState(""), [data, setData] = React.useState({ errors: [] }), [message, setMessage] = React.useState("");
+    const [autoOpen, setAutoOpen] = React.useState(autoOpenMemory);
+    const [preferenceError, setPreferenceError] = React.useState("");
     async function load() {
       const r = await fetch("/dsh-memory-bridge/status", { credentials: "same-origin", cache: "no-store" });
       if (!r.ok) throw Error("无法读取本地设置");
@@ -324,6 +331,18 @@ window.__ModuleLoader__.load({ id: "dsh-evolith", factory: (require) => {
       { style: { maxWidth: 1e3, display: "grid", gap: 16 } },
       h("h2", { style: { margin: 0, fontSize: 24 } }, "记忆"),
       h("p", { style: { margin: 0, fontSize: 13, lineHeight: 1.6, color: "#737b89" } }, "Evolith 默认开启，可在会话输入框旁随时关闭或重新开启。"),
+      h("div", { style: { display: "grid", gap: 6 } },
+        h("label", { style: { display: "flex", alignItems: "center", gap: 8, cursor: "pointer" } },
+          h("input", { type: "checkbox", checked: autoOpen, onChange: e => {
+            const checked = e.target.checked;
+            try {
+              window.localStorage.setItem(autoOpenKey, String(checked));
+              setAutoOpen(checked);
+              setPreferenceError("");
+            } catch { setPreferenceError("无法在本机保存自动打开偏好，请检查本地存储权限。"); }
+          } }), "记忆命中时自动打开使用记录"),
+        h("span", { style: { fontSize: 13, color: "#737b89" } }, "关闭后仍可点击回复下方的盾牌或闪电图标查看记录。"),
+        preferenceError && h("span", { role: "alert" }, preferenceError)),
       h("div", { style: { display: "flex", gap: 10 } }, button("刷新", load), button("记忆管理", () => {
         const target = new URL("/workbench", url).href;
         const side = hostContext?.get?.("sidebarRight"), tabs = hostContext?.get?.("sidebarRightTabs");
