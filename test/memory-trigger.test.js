@@ -33,6 +33,7 @@ async function fixture({records={a:[]},events={a:[]},messages=['reply-1'],sessio
  }
  const api=async url=>{
   calls.push(url);const id=new URL(url,'http://fixture.invalid').searchParams.get('session_id');
+  if(url.endsWith("/status"))return {ok:true,json:async()=>({server:{url:""}})};
   return {ok:true,json:async()=>url.includes('verified-memory')?{records:await(records[id]||[]),enabled:true}:{enabled:true}};
  };
  dom.window.__ModuleLoader__={load:d=>definition=d};
@@ -45,7 +46,8 @@ async function fixture({records={a:[]},events={a:[]},messages=['reply-1'],sessio
  assert.ok(Action,'per-assistant action slot is registered');
  const Toggle=slots.find(x=>x.opts.id==='evolith-mode').component;
  const Panel=slots.find(x=>x.opts.name==='sidebar.right.pane.tab').component;
- function App({sessionId,messages}){
+ const Settings=slots.find(x=>x.opts.name==='settings.section').component;
+ function App({sessionId,messages,showSettings}){
   return React.createElement(React.Fragment,null,
    ...messages.map(messageId=>React.createElement('div',{'data-clock':'end','data-message':messageId,key:messageId},
     React.createElement('button',{'data-copy':true},'Copy'),
@@ -53,6 +55,7 @@ async function fixture({records={a:[]},events={a:[]},messages=['reply-1'],sessio
     React.createElement('button',{'data-branch':true},'Branch'),
     React.createElement('span',{'data-end-info':true},'Usage · time'))),
    React.createElement('div',{'data-composer':true},React.createElement(Toggle,{sessionId})),
+   showSettings?React.createElement(Settings):null,
    showPanel?React.createElement(Panel,{sessionId}):null);
  }
  root=createRoot(dom.window.document.querySelector('#root'));
@@ -112,11 +115,34 @@ test('a late API response from another session cannot populate the current reply
  assert.equal(f.button('reply-1').querySelector('[role="img"]').getAttribute('aria-label'),'已触发节省调用');await f.click('reply-1');assert.match(f.panel().textContent,/B memory/);assert.doesNotMatch(f.panel().textContent,/A memory/);
 });
 
+async function markLiveMemory(f,turn){
+ const id='mark-'+turn;
+ await f.emit(start(turn));
+ await f.emit(assistant(turn,id,turn*100+1,[{type:'tool-call',id,name:'evolith_record_verified_memory'}]));
+ f.records.a.push(record(turn,'save_tool_calls','Live memory '+turn));
+ await f.emit({type:'tool/result',seq:turn*100+2,data:{turn,message:{toolCallId:id,content:[{type:'text',text:JSON.stringify({recorded:true,status:'actor_reported_helpfulness',record_id:id,benefit_type:'save_tool_calls'})}]}}});
+}
+
+test('memory settings persist auto-open across remounts and leave manual access available',async t=>{
+ const f=await fixture();t.after(()=>f.cleanup());
+ const checkbox=()=>[...f.dom.window.document.querySelectorAll('label')].find(label=>label.textContent.includes('记忆命中时自动打开使用记录'))?.control;
+ await f.render({showSettings:true});
+ assert.equal(checkbox()?.type,'checkbox');assert.equal(checkbox().checked,true);
+ await act(async()=>checkbox().click());
+ await f.render({showSettings:false});await f.render({showSettings:true});
+ assert.equal(checkbox().checked,false);
+ await f.render({showSettings:false});
+ await markLiveMemory(f,1);await f.emit(assistant(1,'reply-1'));await f.emit(end(1));
+ assert.equal(f.opened.length,0);
+ await f.click('reply-1');assert.equal(f.opened.length,1);assert.match(f.panel().textContent,/Live memory 1/);
+ await f.render({showSettings:true});await act(async()=>checkbox().click());await f.render({showSettings:false});
+ assert.equal(f.opened.length,1);
+ await markLiveMemory(f,2);assert.equal(f.opened.length,2);assert.match(f.panel().textContent,/第2轮用到的记忆/);
+});
+
 test('live tool marking selects its turn and later history clicks can select an older turn',async t=>{
  const f=await fixture({records:{a:[record(1,'avoid_error','Old memory')]},events:{a:[start(1),assistant(1,'reply-1'),end(1)]},messages:['reply-1','reply-2']});t.after(()=>f.cleanup());
- await f.emit(start(2));await f.emit(assistant(2,'tool-call',201,[{type:'tool-call',id:'mark',name:'evolith_record_verified_memory'}]));
- f.records.a.push(record(2,'save_tool_calls','Live memory'));
- await f.emit({type:'tool/result',seq:202,data:{turn:2,message:{toolCallId:'mark',content:[{type:'text',text:JSON.stringify({recorded:true,status:'actor_reported_helpfulness',record_id:'live',benefit_type:'save_tool_calls'})}]}}});
+ await markLiveMemory(f,2);
  assert.equal(f.opened.length,1);assert.match(f.panel().textContent,/第2轮用到的记忆/);
  await f.emit(assistant(2,'reply-2',203));await f.emit(end(2,204));assert.ok(f.button('reply-2'));
  await f.click('reply-2');assert.match(f.panel().textContent,/Live memory/);assert.doesNotMatch(f.panel().textContent,/Old memory/);
